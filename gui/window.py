@@ -6,7 +6,7 @@ from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, 
     QPushButton, QFileDialog, QLabel, QCheckBox, 
     QTextEdit, QMessageBox, QGroupBox, QSplitter,
-    QSizePolicy, QComboBox, QDialog
+    QSizePolicy, QComboBox, QDialog, QApplication
 )
 from PyQt6.QtGui import QDragEnterEvent, QDropEvent
 from PyQt6.QtCore import Qt, QByteArray, QBuffer, QIODevice, QSettings, QProcess
@@ -101,6 +101,17 @@ class MainWindow(QMainWindow):
         row_settings.addWidget(self.cmb_mode)
         opt_layout.addLayout(row_settings)
         
+        # English Alignment Combo Box
+        row_align = QHBoxLayout()
+        lbl_align = QLabel("Text Alignment:")
+        self.cmb_align = QComboBox()
+        self.cmb_align.addItems(["Justified", "Align Left", "Center", "Align Right"])
+        default_align = self.settings.value("default_alignment", "Justified")
+        self.cmb_align.setCurrentText(default_align)
+        row_align.addWidget(lbl_align)
+        row_align.addWidget(self.cmb_align)
+        opt_layout.addLayout(row_align)
+        
         row_buttons = QHBoxLayout()
         self.btn_customize = QPushButton("Customize...")
         self.btn_customize.clicked.connect(self._open_customize_dialog)
@@ -145,7 +156,7 @@ class MainWindow(QMainWindow):
         preview_layout.setContentsMargins(2, 2, 2, 2)
 
         zoom_layout = QHBoxLayout()
-        self.lbl_zoom = QLabel("Ctrl + Mouse Wheel to Zoom")
+        self.lbl_zoom = QLabel("Zoom: Fit to Width (Ctrl + Mouse Wheel to Zoom)")
         self.lbl_zoom.setStyleSheet("color: #aaaaaa; font-style: italic; font-weight: bold;")
         
         self.btn_fit = QPushButton("Fit Width")
@@ -181,6 +192,22 @@ class MainWindow(QMainWindow):
         self.pdf_view.zoomModeChanged.connect(self._on_zoom_state_changed)
         
         self._update_preview_button_state()
+
+    def _show_centered_message(self, title: str, text: str, icon: QMessageBox.Icon):
+        msg_box = QMessageBox(self)
+        msg_box.setIcon(icon)
+        msg_box.setWindowTitle(title)
+        msg_box.setText(text)
+        
+        msg_box.show()
+        QApplication.processEvents()
+        
+        geom = msg_box.geometry()
+        parent_geom = self.geometry()
+        x = parent_geom.x() + (parent_geom.width() - geom.width()) // 2
+        y = parent_geom.y() + (parent_geom.height() - geom.height()) // 2
+        msg_box.move(x, y)
+        msg_box.exec()
 
     def _update_preview_button_state(self):
         if self.input_file:
@@ -230,19 +257,22 @@ class MainWindow(QMainWindow):
         current_size = int(self.settings.value("default_fontsize", 11))
         current_mode = self.settings.value("default_mode", "Obsidian MD")
         current_toc = self.settings.value("default_toc", "false") == "true"
+        current_align = self.settings.value("default_alignment", "Justified")
         
-        dialog = DefaultSettingsDialog(current_font, current_size, current_mode, current_toc, self)
+        dialog = DefaultSettingsDialog(current_font, current_size, current_mode, current_toc, current_align, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            font, size, mode, toc = dialog.get_values()
+            font, size, mode, toc, align = dialog.get_values()
             self.settings.setValue("default_font", font)
             self.settings.setValue("default_fontsize", size)
             self.settings.setValue("default_mode", mode)
             self.settings.setValue("default_toc", "true" if toc else "false")
+            self.settings.setValue("default_alignment", align)
             
             self.selected_font = font
             self.selected_fontsize = size
             self.cmb_mode.setCurrentText(mode)
             self.chk_toc.setChecked(toc)
+            self.cmb_align.setCurrentText(align)
 
     def _start_preview_compilation(self):
         self._start_compilation(is_preview=True)
@@ -276,11 +306,11 @@ class MainWindow(QMainWindow):
     def _start_compilation(self, is_preview: bool):
         try:
             if not self.input_file:
-                QMessageBox.warning(self, "Missing File", "Please select an input markdown file first.")
+                self._show_centered_message("Missing File", "Please select an input markdown file first.", QMessageBox.Icon.Warning)
                 return
             
             if not is_preview and not self.output_file:
-                QMessageBox.warning(self, "Missing Destination", "Please specify where to save the final PDF.")
+                self._show_centered_message("Missing Destination", "Please specify where to save the final PDF.", QMessageBox.Icon.Warning)
                 return
 
             self.console.clear()
@@ -290,7 +320,8 @@ class MainWindow(QMainWindow):
                 "toc": self.chk_toc.isChecked(),
                 "obsidian_mode": self.cmb_mode.currentText() == "Obsidian MD",
                 "mainfont": self.selected_font,
-                "fontsize": f"{self.selected_fontsize}pt"
+                "fontsize": f"{self.selected_fontsize}pt",
+                "alignment": self.cmb_align.currentText()
             }
 
             target_output = self.preview_temp_pdf_path if is_preview else self.output_file
@@ -308,6 +339,7 @@ class MainWindow(QMainWindow):
             self.btn_out.setEnabled(False)
             self.chk_toc.setEnabled(False)
             self.cmb_mode.setEnabled(False)
+            self.cmb_align.setEnabled(False)
             self.btn_customize.setEnabled(False)
             self.btn_default_settings.setEnabled(False)
             self.btn_preview.setEnabled(False)
@@ -319,7 +351,7 @@ class MainWindow(QMainWindow):
 
         except Exception as e:
             error_details = traceback.format_exc()
-            QMessageBox.critical(self, "Critical Error", f"Failed to start compilation:\n{error_details}")
+            self._show_centered_message("Critical Error", f"Failed to start compilation:\n{error_details}", QMessageBox.Icon.Critical)
             self._restore_ui()
 
     def _read_stdout(self):
@@ -335,6 +367,7 @@ class MainWindow(QMainWindow):
         self.btn_out.setEnabled(True)
         self.chk_toc.setEnabled(True)
         self.cmb_mode.setEnabled(True)
+        self.cmb_align.setEnabled(True)
         self.btn_customize.setEnabled(True)
         self.btn_default_settings.setEnabled(True)
         self.btn_preview.setEnabled(True)
@@ -353,7 +386,7 @@ class MainWindow(QMainWindow):
             self.console.append(f"\n[CRITICAL ERROR]: {err_msg.replace(chr(10), ' ')}")
             
             if not self.is_preview_active:
-                QMessageBox.critical(self, "Dependency Error", err_msg)
+                self._show_centered_message("Dependency Error", err_msg, QMessageBox.Icon.Critical)
                 
             self._cleanup_temp_files()
             self._restore_ui()
@@ -394,18 +427,17 @@ class MainWindow(QMainWindow):
                 self.console.append(f"\nFailed to load preview: {str(e)}")
                 
             if not self.is_preview_active:
-                QMessageBox.information(self, "Success", "PDF exported and saved successfully.")
+                self._show_centered_message("Success", "PDF exported and saved successfully.", QMessageBox.Icon.Information)
         else:
             self.console.append("\n>>> COMPILATION FAILED OR CANCELED <<<")
             if not self.is_preview_active:
                 if self.user_canceled:
-                    QMessageBox.warning(self, "Canceled", "Compilation was canceled by user.")
+                    self._show_centered_message("Canceled", "Compilation was canceled by user.", QMessageBox.Icon.Warning)
                 else:
-                    QMessageBox.critical(
-                        self, 
+                    self._show_centered_message(
                         "Error", 
-                        "Compilation failed. Standard compilation engines aborted.\n"
-                        "Check the console logs for detailed diagnostic error output."
+                        "Compilation failed. Standard compilation engines aborted.\nCheck the console logs for detailed diagnostic error output.", 
+                        QMessageBox.Icon.Critical
                     )
 
         self._restore_ui()

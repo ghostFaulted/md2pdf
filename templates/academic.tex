@@ -64,6 +64,7 @@ $else$
 $endif$
 
 \usepackage{parskip}
+\usepackage{ragged2e}
 
 \usepackage{longtable}
 \usepackage{booktabs}
@@ -153,6 +154,12 @@ $header-includes$
 $endfor$
 
 \begin{document}
+
+$if(alignment)$
+  $if(alignment-left)$\RaggedRight$endif$
+  $if(alignment-right)$\RaggedLeft$endif$
+  $if(alignment-center)$\Centering$endif$
+$endif$
 
 $if(title)$
 \title{$title$}

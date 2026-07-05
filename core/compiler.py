@@ -69,6 +69,20 @@ class MarkdownCompiler:
                 "--syntax-highlighting=tango",
                 "-V", f"lang={lang}"
             ]
+            
+            align_map = {
+                "Justified": "justified",
+                "Align Left": "left",
+                "Center": "center",
+                "Align Right": "right"
+            }
+            raw_alignment = options.get("alignment", "Justified")
+            alignment = align_map.get(raw_alignment, "justified")
+            
+            if alignment != "justified":
+                cmd.extend(["-V", f"alignment-{alignment}=true"])
+                cmd.extend(["-V", f"alignment={alignment}"])
+
             if options.get("toc", False):
                 cmd.append("--toc")
             if options.get("mainfont"):

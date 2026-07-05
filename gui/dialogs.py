@@ -1,5 +1,6 @@
-from PyQt6.QtWidgets import QDialog, QVBoxLayout, QFormLayout, QComboBox, QSpinBox, QCheckBox, QDialogButtonBox
+from PyQt6.QtWidgets import QDialog, QVBoxLayout, QFormLayout, QComboBox, QSpinBox, QCheckBox, QDialogButtonBox, QCompleter
 from PyQt6.QtGui import QFontDatabase
+from PyQt6.QtCore import Qt
 
 def get_safe_system_fonts() -> list[str]:
     try:
@@ -35,9 +36,16 @@ class CustomizeDialog(QDialog):
         form_layout = QFormLayout()
         
         self.font_combo = QComboBox()
+        self.font_combo.setEditable(True)
+        self.font_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         
         system_fonts = get_safe_system_fonts()
         self.font_combo.addItems(system_fonts)
+        
+        completer = QCompleter(system_fonts, self)
+        completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self.font_combo.setCompleter(completer)
         
         if current_font in system_fonts:
             self.font_combo.setCurrentText(current_font)
@@ -67,18 +75,25 @@ class CustomizeDialog(QDialog):
 
 
 class DefaultSettingsDialog(QDialog):
-    def __init__(self, current_font: str, current_size: int, current_mode: str, current_toc: bool, parent=None):
+    def __init__(self, current_font: str, current_size: int, current_mode: str, current_toc: bool, current_align: str, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Settings by Default")
+        self.setWindowTitle("Default Settings")
         self.setMinimumWidth(380)
         
         layout = QVBoxLayout(self)
         form_layout = QFormLayout()
         
         self.font_combo = QComboBox()
+        self.font_combo.setEditable(True)
+        self.font_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         
         system_fonts = get_safe_system_fonts()
         self.font_combo.addItems(system_fonts)
+        
+        completer = QCompleter(system_fonts, self)
+        completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self.font_combo.setCompleter(completer)
         
         if current_font in system_fonts:
             self.font_combo.setCurrentText(current_font)
@@ -105,6 +120,11 @@ class DefaultSettingsDialog(QDialog):
         self.toc_chk.setChecked(current_toc)
         form_layout.addRow("Default TOC:", self.toc_chk)
         
+        self.align_combo = QComboBox()
+        self.align_combo.addItems(["Justified", "Align Left", "Center", "Align Right"])
+        self.align_combo.setCurrentText(current_align)
+        form_layout.addRow("Default Alignment:", self.align_combo)
+        
         layout.addLayout(form_layout)
         
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
@@ -112,10 +132,11 @@ class DefaultSettingsDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         
-    def get_values(self) -> tuple[str, int, str, bool]:
+    def get_values(self) -> tuple[str, int, str, bool, str]:
         return (
             self.font_combo.currentText(),
             self.size_spin.value(),
             self.mode_combo.currentText(),
-            self.toc_chk.isChecked()
+            self.toc_chk.isChecked(),
+            self.align_combo.currentText()
         )
