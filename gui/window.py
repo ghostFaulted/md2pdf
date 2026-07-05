@@ -101,7 +101,6 @@ class MainWindow(QMainWindow):
         row_settings.addWidget(self.cmb_mode)
         opt_layout.addLayout(row_settings)
         
-        # English Alignment Combo Box
         row_align = QHBoxLayout()
         lbl_align = QLabel("Text Alignment:")
         self.cmb_align = QComboBox()

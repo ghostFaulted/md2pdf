@@ -8,6 +8,26 @@ from typing import Tuple, Dict, List, Optional
 
 from .preprocessor import ObsidianPreprocessor
 
+
+def detect_language(raw_text: str) -> str:
+    text_lower = raw_text.lower()
+    
+    ua_markers = sum(text_lower.count(c) for c in "іїєґ")
+    ru_markers = sum(text_lower.count(c) for c in "ыэъё")
+    
+    cyrillic_count = sum(1 for c in text_lower if 1024 <= ord(c) <= 1279)
+    
+    if cyrillic_count == 0:
+        return "english"
+        
+    if ua_markers > 0 and ua_markers >= ru_markers:
+        return "ukrainian"
+    elif ru_markers > 0 and ru_markers > ua_markers:
+        return "russian"
+    else:
+        return "ukrainian"
+
+
 class MarkdownCompiler:
     def __init__(self):
         try:
@@ -47,16 +67,15 @@ class MarkdownCompiler:
             return False, f"Preprocessing failed: {str(e)}", None
 
         tmp_fd, tmp_path = tempfile.mkstemp(suffix=".md", text=True)
+        fd_closed = False
+        
         try:
             with os.fdopen(tmp_fd, 'w', encoding='utf-8') as tmp_file:
                 tmp_file.write(processed_text)
             
-            lang = "english"
-            text_lower = raw_text.lower()
-            if any(c in text_lower for c in "іїєґ"):
-                lang = "ukrainian"
-            elif any(c in text_lower for c in "ыэъё") or any(1024 <= ord(c) <= 1279 for c in raw_text):
-                lang = "russian"
+            fd_closed = True 
+
+            lang = detect_language(raw_text)
 
             cmd = [
                 "pandoc",
@@ -93,6 +112,15 @@ class MarkdownCompiler:
             return True, cmd, tmp_path
 
         except Exception as e:
+            if not fd_closed:
+                try:
+                    os.close(tmp_fd)
+                except Exception:
+                    pass
+            
             if os.path.exists(tmp_path):
-                os.remove(tmp_path)
+                try:
+                    os.remove(tmp_path)
+                except Exception:
+                    pass
             return False, f"Unexpected preparation error: {str(e)}", None

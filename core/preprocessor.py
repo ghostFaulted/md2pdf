@@ -114,6 +114,29 @@ class ObsidianPreprocessor:
             
         return re.sub(r'!\[(?P<alt>.*?)\]\((?P<path>[^)]+)\)', repl, text)
 
+    def _escape_latex_chars(self, text: str) -> str:
+        escapes = {
+            '\\': r'\textbackslash{}',
+            '&': r'\&',
+            '%': r'\%',
+            '$': r'\$',
+            '#': r'\#',
+            '_': r'\_',
+            '{': r'\{',
+            '}': r'\}',
+            '~': r'\textasciitilde{}',
+            '^': r'\textasciicircum{}',
+        }
+        
+        text = text.replace('\\', '\x00')
+        
+        for char, replacement in list(escapes.items()):
+            if char != '\\':
+                text = text.replace(char, replacement)
+                
+        text = text.replace('\x00', escapes['\\'])
+        return text
+
     def _process_callouts_recursive(self, text: str) -> str:
         lines = text.splitlines()
         processed_lines = []
@@ -170,7 +193,7 @@ class ObsidianPreprocessor:
                 cleaned_content = "\n".join(callout_lines)
                 processed_content = self._process_callouts_recursive(cleaned_content)
                 
-                safe_title = callout_title.replace("{", "\\{").replace("}", "\\}")
+                safe_title = self._escape_latex_chars(callout_title)
                 
                 processed_lines.extend([
                     "",
