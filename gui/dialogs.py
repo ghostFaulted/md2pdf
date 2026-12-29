@@ -4,11 +4,13 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QDoubleSpinBox,
     QFormLayout,
     QLabel,
     QLineEdit,
     QListWidget,
     QSpinBox,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -21,6 +23,25 @@ PREFERRED_DEFAULT_FONTS = (
     "Times New Roman",
     "Georgia",
 )
+
+PAPER_SIZES = [
+    ("A4", "a4"),
+    ("US Letter", "us-letter"),
+    ("A5", "a5"),
+    ("US Legal", "us-legal"),
+]
+
+HIGHLIGHT_STYLES = [
+    "tango",
+    "idiomatic",
+    "pygments",
+    "kate",
+    "breezeDark",
+    "monochrome",
+    "zenburn",
+    "espresso",
+    "none",
+]
 
 
 def get_safe_system_fonts() -> list[str]:
@@ -117,25 +138,98 @@ class FontSearchSelector(QWidget):
 
 
 class CustomizeDialog(QDialog):
-    def __init__(self, current_font: str, current_size: int, parent=None):
+    def __init__(self, current_opts: dict, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Customize Formatting")
-        self.setMinimumWidth(400)
-        self.setMinimumHeight(350)
+        self.setWindowTitle("Customize Document")
+        self.setMinimumWidth(440)
+        self.setMinimumHeight(440)
 
+        system_fonts = get_safe_system_fonts()
         layout = QVBoxLayout(self)
 
-        layout.addWidget(QLabel("Search and Select Font:"))
-        system_fonts = get_safe_system_fonts()
-        self.font_selector = FontSearchSelector(current_font, system_fonts, self)
-        layout.addWidget(self.font_selector)
+        tabs = QTabWidget()
 
-        form_layout = QFormLayout()
+        # Tab 1: Typography
+        typo_tab = QWidget()
+        typo_layout = QVBoxLayout(typo_tab)
+
+        typo_layout.addWidget(QLabel("Main Font:"))
+        self.font_selector = FontSearchSelector(
+            current_opts["mainfont"], system_fonts, self
+        )
+        typo_layout.addWidget(self.font_selector)
+
+        typo_form = QFormLayout()
+
         self.size_spin = QSpinBox()
         self.size_spin.setRange(8, 24)
-        self.size_spin.setValue(current_size)
-        form_layout.addRow("Font Size (pt):", self.size_spin)
-        layout.addLayout(form_layout)
+        self.size_spin.setValue(int(current_opts["fontsize"]))
+        typo_form.addRow("Font Size (pt):", self.size_spin)
+
+        self.linestretch_spin = QDoubleSpinBox()
+        self.linestretch_spin.setRange(1.0, 2.5)
+        self.linestretch_spin.setSingleStep(0.1)
+        self.linestretch_spin.setDecimals(2)
+        self.linestretch_spin.setValue(float(current_opts["linestretch"]))
+        typo_form.addRow("Line Spacing:", self.linestretch_spin)
+
+        self.codefont_combo = QComboBox()
+        self.codefont_combo.setEditable(True)
+        self.codefont_combo.addItem("(Default)")
+        self.codefont_combo.addItems(system_fonts)
+        current_codefont = current_opts.get("codefont", "")
+        self.codefont_combo.setCurrentText(current_codefont if current_codefont else "(Default)")
+        typo_form.addRow("Code Font:", self.codefont_combo)
+
+        self.highlight_combo = QComboBox()
+        self.highlight_combo.addItems(HIGHLIGHT_STYLES)
+        self.highlight_combo.setCurrentText(current_opts.get("highlight_style", "tango"))
+        typo_form.addRow("Syntax Highlighting:", self.highlight_combo)
+
+        typo_layout.addLayout(typo_form)
+        tabs.addTab(typo_tab, "Typography")
+
+        # Tab 2: Page & Layout
+        page_tab = QWidget()
+        page_form = QFormLayout(page_tab)
+
+        self.paper_combo = QComboBox()
+        for label, value in PAPER_SIZES:
+            self.paper_combo.addItem(label, value)
+        idx = self.paper_combo.findData(current_opts.get("papersize", "a4"))
+        if idx >= 0:
+            self.paper_combo.setCurrentIndex(idx)
+        page_form.addRow("Paper Size:", self.paper_combo)
+
+        self.margin_x_spin = QDoubleSpinBox()
+        self.margin_x_spin.setRange(0.5, 5.0)
+        self.margin_x_spin.setSingleStep(0.25)
+        self.margin_x_spin.setSuffix(" cm")
+        self.margin_x_spin.setValue(float(current_opts.get("margin_x", 2.5)))
+        page_form.addRow("Horizontal Margins:", self.margin_x_spin)
+
+        self.margin_y_spin = QDoubleSpinBox()
+        self.margin_y_spin.setRange(0.5, 5.0)
+        self.margin_y_spin.setSingleStep(0.25)
+        self.margin_y_spin.setSuffix(" cm")
+        self.margin_y_spin.setValue(float(current_opts.get("margin_y", 2.5)))
+        page_form.addRow("Vertical Margins:", self.margin_y_spin)
+
+        self.toc_depth_spin = QSpinBox()
+        self.toc_depth_spin.setRange(1, 6)
+        self.toc_depth_spin.setValue(int(current_opts.get("toc_depth", 3)))
+        page_form.addRow("TOC Depth:", self.toc_depth_spin)
+
+        self.page_numbers_chk = QCheckBox("Show page numbers")
+        self.page_numbers_chk.setChecked(bool(current_opts.get("page_numbers", True)))
+        page_form.addRow("", self.page_numbers_chk)
+
+        self.section_num_chk = QCheckBox("Number headings (1.1.)")
+        self.section_num_chk.setChecked(bool(current_opts.get("section_numbering", False)))
+        page_form.addRow("", self.section_num_chk)
+
+        tabs.addTab(page_tab, "Page & Layout")
+        layout.addWidget(tabs)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -144,52 +238,101 @@ class CustomizeDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
-    def get_values(self) -> tuple[str, int]:
-        return self.font_selector.get_selected_font(), self.size_spin.value()
+    def get_values(self) -> dict:
+        codefont = self.codefont_combo.currentText().strip()
+        if codefont == "(Default)":
+            codefont = ""
+        return {
+            "mainfont": self.font_selector.get_selected_font(),
+            "fontsize": self.size_spin.value(),
+            "linestretch": round(self.linestretch_spin.value(), 2),
+            "codefont": codefont,
+            "highlight_style": self.highlight_combo.currentText(),
+            "papersize": self.paper_combo.currentData(),
+            "margin_x": round(self.margin_x_spin.value(), 2),
+            "margin_y": round(self.margin_y_spin.value(), 2),
+            "toc_depth": self.toc_depth_spin.value(),
+            "page_numbers": self.page_numbers_chk.isChecked(),
+            "section_numbering": self.section_num_chk.isChecked(),
+        }
 
 
 class DefaultSettingsDialog(QDialog):
-    def __init__(
-        self,
-        current_font: str,
-        current_size: int,
-        current_mode: str,
-        current_toc: bool,
-        current_align: str,
-        parent=None,
-    ):
+    def __init__(self, defaults: dict, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Default Settings")
-        self.setMinimumWidth(420)
-        self.setMinimumHeight(480)
+        self.setMinimumWidth(440)
+        self.setMinimumHeight(540)
 
         layout = QVBoxLayout(self)
 
         layout.addWidget(QLabel("Default Font:"))
         system_fonts = get_safe_system_fonts()
-        self.font_selector = FontSearchSelector(current_font, system_fonts, self)
+        self.font_selector = FontSearchSelector(defaults["mainfont"], system_fonts, self)
         layout.addWidget(self.font_selector)
 
         form_layout = QFormLayout()
 
         self.size_spin = QSpinBox()
         self.size_spin.setRange(8, 24)
-        self.size_spin.setValue(current_size)
+        self.size_spin.setValue(int(defaults["fontsize"]))
         form_layout.addRow("Default Size (pt):", self.size_spin)
 
         self.mode_combo = QComboBox()
         self.mode_combo.addItems(["Obsidian MD", "Raw MD"])
-        self.mode_combo.setCurrentText(current_mode)
+        self.mode_combo.setCurrentText(defaults["mode"])
         form_layout.addRow("Default Mode:", self.mode_combo)
-
-        self.toc_chk = QCheckBox()
-        self.toc_chk.setChecked(current_toc)
-        form_layout.addRow("Default TOC:", self.toc_chk)
 
         self.align_combo = QComboBox()
         self.align_combo.addItems(["Justified", "Align Left", "Center", "Align Right"])
-        self.align_combo.setCurrentText(current_align)
+        self.align_combo.setCurrentText(defaults["alignment"])
         form_layout.addRow("Default Alignment:", self.align_combo)
+
+        self.paper_combo = QComboBox()
+        for label, value in PAPER_SIZES:
+            self.paper_combo.addItem(label, value)
+        idx = self.paper_combo.findData(defaults["papersize"])
+        if idx >= 0:
+            self.paper_combo.setCurrentIndex(idx)
+        form_layout.addRow("Default Paper Size:", self.paper_combo)
+
+        self.margin_x_spin = QDoubleSpinBox()
+        self.margin_x_spin.setRange(0.5, 5.0)
+        self.margin_x_spin.setSingleStep(0.25)
+        self.margin_x_spin.setSuffix(" cm")
+        self.margin_x_spin.setValue(float(defaults["margin_x"]))
+        form_layout.addRow("Horizontal Margins:", self.margin_x_spin)
+
+        self.margin_y_spin = QDoubleSpinBox()
+        self.margin_y_spin.setRange(0.5, 5.0)
+        self.margin_y_spin.setSingleStep(0.25)
+        self.margin_y_spin.setSuffix(" cm")
+        self.margin_y_spin.setValue(float(defaults["margin_y"]))
+        form_layout.addRow("Vertical Margins:", self.margin_y_spin)
+
+        self.linestretch_spin = QDoubleSpinBox()
+        self.linestretch_spin.setRange(1.0, 2.5)
+        self.linestretch_spin.setSingleStep(0.1)
+        self.linestretch_spin.setDecimals(2)
+        self.linestretch_spin.setValue(float(defaults["linestretch"]))
+        form_layout.addRow("Line Spacing:", self.linestretch_spin)
+
+        self.highlight_combo = QComboBox()
+        self.highlight_combo.addItems(HIGHLIGHT_STYLES)
+        self.highlight_combo.setCurrentText(defaults["highlight_style"])
+        form_layout.addRow("Syntax Highlighting:", self.highlight_combo)
+
+        self.toc_chk = QCheckBox("Generate TOC by default")
+        self.toc_chk.setChecked(bool(defaults["toc"]))
+        form_layout.addRow("", self.toc_chk)
+
+        self.page_numbers_chk = QCheckBox("Show page numbers by default")
+        self.page_numbers_chk.setChecked(bool(defaults["page_numbers"]))
+        form_layout.addRow("", self.page_numbers_chk)
+
+        self.section_num_chk = QCheckBox("Number headings by default")
+        self.section_num_chk.setChecked(bool(defaults["section_numbering"]))
+        form_layout.addRow("", self.section_num_chk)
 
         layout.addLayout(form_layout)
 
@@ -200,11 +343,18 @@ class DefaultSettingsDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
-    def get_values(self) -> tuple[str, int, str, bool, str]:
-        return (
-            self.font_selector.get_selected_font(),
-            self.size_spin.value(),
-            self.mode_combo.currentText(),
-            self.toc_chk.isChecked(),
-            self.align_combo.currentText(),
-        )
+    def get_values(self) -> dict:
+        return {
+            "mainfont": self.font_selector.get_selected_font(),
+            "fontsize": self.size_spin.value(),
+            "mode": self.mode_combo.currentText(),
+            "alignment": self.align_combo.currentText(),
+            "papersize": self.paper_combo.currentData(),
+            "margin_x": round(self.margin_x_spin.value(), 2),
+            "margin_y": round(self.margin_y_spin.value(), 2),
+            "linestretch": round(self.linestretch_spin.value(), 2),
+            "highlight_style": self.highlight_combo.currentText(),
+            "toc": self.toc_chk.isChecked(),
+            "page_numbers": self.page_numbers_chk.isChecked(),
+            "section_numbering": self.section_num_chk.isChecked(),
+        }

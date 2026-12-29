@@ -17,20 +17,21 @@
   kind: image
 ): set figure.caption(position: $if(figure-caption-position)$$figure-caption-position$$else$bottom$endif$)
 
-// Obsidian callout color palette and renderer (inlined to avoid --root import restrictions)
+// Full Obsidian callout palette (inlined to avoid --root import restrictions)
 #let callout-colors = (
   note: rgb("#086DD7"),
+  abstract: rgb("#00B0FF"),
   info: rgb("#086DD7"),
   todo: rgb("#086DD7"),
   tip: rgb("#00BA88"),
-  hint: rgb("#00BA88"),
-  important: rgb("#F4B000"),
+  success: rgb("#00C853"),
+  question: rgb("#E67E22"),
   warning: rgb("#F4B000"),
-  attention: rgb("#F4B000"),
-  caution: rgb("#F4B000"),
-  danger: rgb("#E53935"),
-  error: rgb("#E53935"),
-  bug: rgb("#E53935"),
+  failure: rgb("#E53935"),
+  danger: rgb("#D32F2F"),
+  bug: rgb("#D81B60"),
+  example: rgb("#7C4DFF"),
+  quote: rgb("#7F8C8D"),
   default: rgb("#7F8C8D"),
 )
 
@@ -133,7 +134,10 @@ $endif$
 $if(margin)$
   margin: ($for(margin/pairs)$$margin.key$: $margin.value$,$endfor$),
 $else$
-  margin: (x: 2.5cm, y: 2.5cm),
+  margin: (
+    x: $if(margin-x)$$margin-x$$else$2.5cm$endif$,
+    y: $if(margin-y)$$margin-y$$else$2.5cm$endif$,
+  ),
 $endif$
 $if(papersize)$
   paper: "$papersize$",
@@ -158,7 +162,7 @@ $endif$
 $if(section-numbering)$
   sectionnumbering: "$section-numbering$",
 $endif$
-  pagenumbering: $if(page-numbering)$"$page-numbering$"$else$"1"$endif$,
+  pagenumbering: $if(no-page-numbers)$none$elseif(page-numbering)$"$page-numbering$"$else$"1"$endif$,
 $if(linkcolor)$
   linkcolor: [$linkcolor$],
 $endif$

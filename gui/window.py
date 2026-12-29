@@ -4,8 +4,18 @@ import tempfile
 import traceback
 from pathlib import Path
 
-from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, QProcess, QSettings, Qt
-from PyQt6.QtGui import QDragEnterEvent, QDropEvent
+from PyQt6.QtCore import (
+    QBuffer,
+    QByteArray,
+    QIODevice,
+    QPointF,
+    QProcess,
+    QSettings,
+    QTimer,
+    QUrl,
+    Qt,
+)
+from PyQt6.QtGui import QDesktopServices, QDragEnterEvent, QDropEvent
 from PyQt6.QtPdf import QPdfDocument
 from PyQt6.QtPdfWidgets import QPdfView
 from PyQt6.QtWidgets import (
@@ -42,7 +52,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("md2pdf - Markdown to PDF Converter")
-        self.setMinimumSize(1100, 700)
+        self.setMinimumSize(1120, 720)
         self.setAcceptDrops(True)
 
         self.input_file = ""
@@ -54,13 +64,32 @@ class MainWindow(QMainWindow):
         self.settings = QSettings("md2pdf", "md2pdf_app")
         self.fallback_font = get_preferred_default_font()
 
-        self.selected_font = str(self.settings.value("default_font", self.fallback_font))
-        self.selected_fontsize = int(self.settings.value("default_fontsize", 11))
+        # Current document options initialized from persistent defaults
+        self.doc_options = {
+            "mainfont": str(self.settings.value("default_font", self.fallback_font)),
+            "fontsize": int(self.settings.value("default_fontsize", 11)),
+            "linestretch": float(self.settings.value("default_linestretch", 1.0)),
+            "codefont": str(self.settings.value("default_codefont", "")),
+            "highlight_style": str(self.settings.value("default_highlight_style", "tango")),
+            "papersize": str(self.settings.value("default_papersize", "a4")),
+            "margin_x": float(self.settings.value("default_margin_x", 2.5)),
+            "margin_y": float(self.settings.value("default_margin_y", 2.5)),
+            "toc_depth": int(self.settings.value("default_toc_depth", 3)),
+            "page_numbers": _as_bool(self.settings.value("default_page_numbers", True)),
+            "section_numbering": _as_bool(
+                self.settings.value("default_section_numbering", False)
+            ),
+        }
 
         self.compiler = MarkdownCompiler()
         self.current_tmp_dir = None
-        self.is_preview_active = False
+        self.active_job_type = "pdf"  # "preview" | "pdf" | "typst"
         self.user_canceled = False
+
+        self.auto_preview_timer = QTimer(self)
+        self.auto_preview_timer.setSingleShot(True)
+        self.auto_preview_timer.setInterval(300)
+        self.auto_preview_timer.timeout.connect(self._start_preview_compilation)
 
         self.process = QProcess(self)
         self.process.readyReadStandardOutput.connect(self._read_stdout)
@@ -78,17 +107,17 @@ class MainWindow(QMainWindow):
         splitter = QSplitter(Qt.Orientation.Horizontal)
 
         left_widget = QWidget()
-        left_widget.setMinimumWidth(380)
+        left_widget.setMinimumWidth(400)
         left_layout = QVBoxLayout(left_widget)
         left_layout.setContentsMargins(5, 5, 5, 5)
 
+        # File Paths group
         file_group = QGroupBox("File Paths")
         file_layout = QVBoxLayout()
 
         row_in = QHBoxLayout()
         self.lbl_input = QLabel("Input: Not selected")
         self.lbl_input.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-
         self.btn_in = QPushButton("Browse .md")
         self.btn_in.clicked.connect(self._select_input)
         row_in.addWidget(self.lbl_input)
@@ -97,7 +126,6 @@ class MainWindow(QMainWindow):
         row_out = QHBoxLayout()
         self.lbl_output = QLabel("Output: Not selected")
         self.lbl_output.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-
         self.btn_out = QPushButton("Save As .pdf")
         self.btn_out.clicked.connect(self._select_output)
         row_out.addWidget(self.lbl_output)
@@ -108,27 +136,38 @@ class MainWindow(QMainWindow):
         file_group.setLayout(file_layout)
         left_layout.addWidget(file_group)
 
+        # Options group
         opt_group = QGroupBox("Options")
         opt_layout = QVBoxLayout()
 
         row_settings = QHBoxLayout()
-        self.chk_toc = QCheckBox("Generate Table of Contents")
+        self.chk_toc = QCheckBox("Table of Contents")
         self.chk_toc.setChecked(_as_bool(self.settings.value("default_toc", False)))
+        self.chk_toc.stateChanged.connect(self._schedule_auto_preview)
 
+        self.chk_auto_preview = QCheckBox("Auto-preview")
+        self.chk_auto_preview.setChecked(_as_bool(self.settings.value("auto_preview", False)))
+        self.chk_auto_preview.stateChanged.connect(self._save_auto_preview_pref)
+
+        row_settings.addWidget(self.chk_toc)
+        row_settings.addWidget(self.chk_auto_preview)
+        opt_layout.addLayout(row_settings)
+
+        row_mode = QHBoxLayout()
+        row_mode.addWidget(QLabel("Parser Mode:"))
         self.cmb_mode = QComboBox()
         self.cmb_mode.addItems(["Obsidian MD", "Raw MD"])
         self.cmb_mode.setCurrentText(str(self.settings.value("default_mode", "Obsidian MD")))
-
-        row_settings.addWidget(self.chk_toc)
-        row_settings.addWidget(self.cmb_mode)
-        opt_layout.addLayout(row_settings)
+        self.cmb_mode.currentTextChanged.connect(self._schedule_auto_preview)
+        row_mode.addWidget(self.cmb_mode)
+        opt_layout.addLayout(row_mode)
 
         row_align = QHBoxLayout()
-        lbl_align = QLabel("Text Alignment:")
+        row_align.addWidget(QLabel("Text Alignment:"))
         self.cmb_align = QComboBox()
         self.cmb_align.addItems(["Justified", "Align Left", "Center", "Align Right"])
         self.cmb_align.setCurrentText(str(self.settings.value("default_alignment", "Justified")))
-        row_align.addWidget(lbl_align)
+        self.cmb_align.currentTextChanged.connect(self._schedule_auto_preview)
         row_align.addWidget(self.cmb_align)
         opt_layout.addLayout(row_align)
 
@@ -146,8 +185,8 @@ class MainWindow(QMainWindow):
         opt_group.setLayout(opt_layout)
         left_layout.addWidget(opt_group)
 
+        # Primary actions
         btn_layout = QHBoxLayout()
-
         self.btn_preview = QPushButton("PREVIEW")
         self.btn_preview.setMinimumHeight(45)
         self.btn_preview.clicked.connect(self._start_preview_compilation)
@@ -163,6 +202,22 @@ class MainWindow(QMainWindow):
         btn_layout.addWidget(self.btn_convert)
         left_layout.addLayout(btn_layout)
 
+        # Secondary cross-platform utility actions
+        util_layout = QHBoxLayout()
+        self.btn_open_pdf = QPushButton("Open PDF")
+        self.btn_open_pdf.clicked.connect(self._open_output_pdf)
+
+        self.btn_open_folder = QPushButton("Open Folder")
+        self.btn_open_folder.clicked.connect(self._open_output_folder)
+
+        self.btn_export_typ = QPushButton("Export .typ")
+        self.btn_export_typ.clicked.connect(self._start_typst_export)
+
+        util_layout.addWidget(self.btn_open_pdf)
+        util_layout.addWidget(self.btn_open_folder)
+        util_layout.addWidget(self.btn_export_typ)
+        left_layout.addLayout(util_layout)
+
         self.console = QTextEdit()
         self.console.setReadOnly(True)
         self.console.setStyleSheet(
@@ -170,8 +225,9 @@ class MainWindow(QMainWindow):
         )
         left_layout.addWidget(self.console)
 
+        # Right preview panel
         right_widget = QWidget()
-        right_widget.setMinimumWidth(350)
+        right_widget.setMinimumWidth(380)
         right_layout = QVBoxLayout(right_widget)
         right_layout.setContentsMargins(5, 5, 5, 5)
 
@@ -179,33 +235,57 @@ class MainWindow(QMainWindow):
         preview_layout = QVBoxLayout(preview_group)
         preview_layout.setContentsMargins(2, 2, 2, 2)
 
-        zoom_layout = QHBoxLayout()
-        self.lbl_zoom = QLabel("Zoom: Fit to Width (Ctrl + Mouse Wheel to Zoom)")
-        self.lbl_zoom.setStyleSheet("color: #aaaaaa; font-style: italic; font-weight: bold;")
+        toolbar_layout = QHBoxLayout()
+        self.btn_prev_page = QPushButton("<")
+        self.btn_prev_page.setFixedWidth(30)
+        self.btn_prev_page.clicked.connect(self._prev_page)
+
+        self.lbl_page = QLabel("Page 0 / 0")
+        self.lbl_page.setMinimumWidth(75)
+        self.lbl_page.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self.btn_next_page = QPushButton(">")
+        self.btn_next_page.setFixedWidth(30)
+        self.btn_next_page.clicked.connect(self._next_page)
+
+        self.btn_zoom_out = QPushButton("-")
+        self.btn_zoom_out.setFixedWidth(28)
+        self.btn_zoom_out.clicked.connect(lambda: self._adjust_zoom(-0.15))
+
+        self.lbl_zoom = QLabel("Fit Width")
+        self.lbl_zoom.setMinimumWidth(68)
+        self.lbl_zoom.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self.btn_zoom_in = QPushButton("+")
+        self.btn_zoom_in.setFixedWidth(28)
+        self.btn_zoom_in.clicked.connect(lambda: self._adjust_zoom(0.15))
 
         self.btn_fit = QPushButton("Fit Width")
-        self.btn_fit.setFixedWidth(80)
+        self.btn_fit.setFixedWidth(78)
         self.btn_fit.clicked.connect(self._fit_to_width)
 
-        zoom_layout.addWidget(self.lbl_zoom)
-        zoom_layout.addStretch()
-        zoom_layout.addWidget(self.btn_fit)
-
-        preview_layout.addLayout(zoom_layout)
+        toolbar_layout.addWidget(self.btn_prev_page)
+        toolbar_layout.addWidget(self.lbl_page)
+        toolbar_layout.addWidget(self.btn_next_page)
+        toolbar_layout.addStretch()
+        toolbar_layout.addWidget(self.btn_zoom_out)
+        toolbar_layout.addWidget(self.lbl_zoom)
+        toolbar_layout.addWidget(self.btn_zoom_in)
+        toolbar_layout.addWidget(self.btn_fit)
+        preview_layout.addLayout(toolbar_layout)
 
         self.pdf_view = SafePdfView(self)
         self.pdf_document = QPdfDocument(self)
         self.pdf_view.setDocument(self.pdf_document)
+        self.pdf_view.pageNavigator().currentPageChanged.connect(self._update_page_indicator)
 
         preview_layout.addWidget(self.pdf_view)
         right_layout.addWidget(preview_group)
 
         splitter.addWidget(left_widget)
         splitter.addWidget(right_widget)
-
         splitter.setCollapsible(0, False)
         splitter.setCollapsible(1, False)
-
         splitter.setStretchFactor(0, 4)
         splitter.setStretchFactor(1, 6)
 
@@ -215,7 +295,8 @@ class MainWindow(QMainWindow):
         self.pdf_view.zoomFactorChanged.connect(self._on_zoom_state_changed)
         self.pdf_view.zoomModeChanged.connect(self._on_zoom_state_changed)
 
-        self._update_preview_button_state()
+        self._update_action_states()
+        self._update_page_indicator()
 
     def _show_centered_message(self, title: str, text: str, icon: QMessageBox.Icon):
         msg_box = QMessageBox(self)
@@ -233,7 +314,7 @@ class MainWindow(QMainWindow):
         msg_box.move(x, y)
         msg_box.exec()
 
-    def _update_preview_button_state(self):
+    def _update_action_states(self):
         if self.input_file:
             self.btn_preview.setStyleSheet(
                 "font-weight: bold; background-color: #198754; color: white;"
@@ -242,6 +323,27 @@ class MainWindow(QMainWindow):
             self.btn_preview.setStyleSheet(
                 "font-weight: bold; background-color: #333333; color: #888888; border: 1px solid #555555;"
             )
+
+        has_output_pdf = bool(self.output_file) and os.path.isfile(self.output_file)
+        has_output_dir = bool(self.output_file) and os.path.isdir(
+            str(Path(self.output_file).parent)
+        )
+        self.btn_open_pdf.setEnabled(has_output_pdf)
+        self.btn_open_folder.setEnabled(has_output_dir)
+        self.btn_export_typ.setEnabled(bool(self.input_file))
+
+    def _save_auto_preview_pref(self):
+        self.settings.setValue(
+            "auto_preview", "true" if self.chk_auto_preview.isChecked() else "false"
+        )
+
+    def _schedule_auto_preview(self):
+        if (
+            self.chk_auto_preview.isChecked()
+            and self.input_file
+            and self.process.state() != QProcess.ProcessState.Running
+        ):
+            self.auto_preview_timer.start()
 
     def _set_elided_path(self, label: QLabel, prefix: str, full_path: str):
         path_obj = Path(full_path)
@@ -258,7 +360,8 @@ class MainWindow(QMainWindow):
         self._set_elided_path(self.lbl_input, "Input", path)
         self.output_file = str(Path(path).with_suffix(".pdf"))
         self._set_elided_path(self.lbl_output, "Output", self.output_file)
-        self._update_preview_button_state()
+        self._update_action_states()
+        self._schedule_auto_preview()
 
     def _select_input(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -274,45 +377,123 @@ class MainWindow(QMainWindow):
         if path:
             self.output_file = path
             self._set_elided_path(self.lbl_output, "Output", path)
+            self._update_action_states()
+
+    def _open_output_pdf(self):
+        if self.output_file and os.path.isfile(self.output_file):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(self.output_file))
+
+    def _open_output_folder(self):
+        if self.output_file:
+            folder = str(Path(self.output_file).parent)
+            if os.path.isdir(folder):
+                QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
 
     def _open_customize_dialog(self):
-        dialog = CustomizeDialog(self.selected_font, self.selected_fontsize, self)
+        dialog = CustomizeDialog(self.doc_options, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            self.selected_font, self.selected_fontsize = dialog.get_values()
+            self.doc_options.update(dialog.get_values())
+            self._schedule_auto_preview()
 
     def _open_default_settings_dialog(self):
-        current_font = str(self.settings.value("default_font", self.fallback_font))
-        current_size = int(self.settings.value("default_fontsize", 11))
-        current_mode = str(self.settings.value("default_mode", "Obsidian MD"))
-        current_toc = _as_bool(self.settings.value("default_toc", False))
-        current_align = str(self.settings.value("default_alignment", "Justified"))
+        defaults = {
+            "mainfont": str(self.settings.value("default_font", self.fallback_font)),
+            "fontsize": int(self.settings.value("default_fontsize", 11)),
+            "mode": str(self.settings.value("default_mode", "Obsidian MD")),
+            "alignment": str(self.settings.value("default_alignment", "Justified")),
+            "papersize": str(self.settings.value("default_papersize", "a4")),
+            "margin_x": float(self.settings.value("default_margin_x", 2.5)),
+            "margin_y": float(self.settings.value("default_margin_y", 2.5)),
+            "linestretch": float(self.settings.value("default_linestretch", 1.0)),
+            "highlight_style": str(self.settings.value("default_highlight_style", "tango")),
+            "toc": _as_bool(self.settings.value("default_toc", False)),
+            "page_numbers": _as_bool(self.settings.value("default_page_numbers", True)),
+            "section_numbering": _as_bool(
+                self.settings.value("default_section_numbering", False)
+            ),
+        }
 
-        dialog = DefaultSettingsDialog(
-            current_font, current_size, current_mode, current_toc, current_align, self
-        )
+        dialog = DefaultSettingsDialog(defaults, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            font, size, mode, toc, align = dialog.get_values()
-            self.settings.setValue("default_font", font)
-            self.settings.setValue("default_fontsize", size)
-            self.settings.setValue("default_mode", mode)
-            self.settings.setValue("default_toc", "true" if toc else "false")
-            self.settings.setValue("default_alignment", align)
+            vals = dialog.get_values()
+            self.settings.setValue("default_font", vals["mainfont"])
+            self.settings.setValue("default_fontsize", vals["fontsize"])
+            self.settings.setValue("default_mode", vals["mode"])
+            self.settings.setValue("default_alignment", vals["alignment"])
+            self.settings.setValue("default_papersize", vals["papersize"])
+            self.settings.setValue("default_margin_x", vals["margin_x"])
+            self.settings.setValue("default_margin_y", vals["margin_y"])
+            self.settings.setValue("default_linestretch", vals["linestretch"])
+            self.settings.setValue("default_highlight_style", vals["highlight_style"])
+            self.settings.setValue("default_toc", "true" if vals["toc"] else "false")
+            self.settings.setValue(
+                "default_page_numbers", "true" if vals["page_numbers"] else "false"
+            )
+            self.settings.setValue(
+                "default_section_numbering",
+                "true" if vals["section_numbering"] else "false",
+            )
 
-            self.selected_font = font
-            self.selected_fontsize = size
-            self.cmb_mode.setCurrentText(mode)
-            self.chk_toc.setChecked(toc)
-            self.cmb_align.setCurrentText(align)
+            self.doc_options.update({
+                "mainfont": vals["mainfont"],
+                "fontsize": vals["fontsize"],
+                "papersize": vals["papersize"],
+                "margin_x": vals["margin_x"],
+                "margin_y": vals["margin_y"],
+                "linestretch": vals["linestretch"],
+                "highlight_style": vals["highlight_style"],
+                "page_numbers": vals["page_numbers"],
+                "section_numbering": vals["section_numbering"],
+            })
+            self.cmb_mode.setCurrentText(vals["mode"])
+            self.chk_toc.setChecked(vals["toc"])
+            self.cmb_align.setCurrentText(vals["alignment"])
+
+    def _collect_compile_options(self) -> dict:
+        return {
+            "toc": self.chk_toc.isChecked(),
+            "toc_depth": self.doc_options["toc_depth"],
+            "obsidian_mode": self.cmb_mode.currentText() == "Obsidian MD",
+            "mainfont": self.doc_options["mainfont"],
+            "codefont": self.doc_options["codefont"],
+            "fontsize": f"{self.doc_options['fontsize']}pt",
+            "alignment": self.cmb_align.currentText(),
+            "papersize": self.doc_options["papersize"],
+            "margin_x": self.doc_options["margin_x"],
+            "margin_y": self.doc_options["margin_y"],
+            "linestretch": self.doc_options["linestretch"],
+            "highlight_style": self.doc_options["highlight_style"],
+            "page_numbers": self.doc_options["page_numbers"],
+            "section_numbering": self.doc_options["section_numbering"],
+        }
 
     def _start_preview_compilation(self):
-        self._start_compilation(is_preview=True)
+        if self.process.state() == QProcess.ProcessState.Running:
+            return
+        self._start_compilation(job_type="preview")
+
+    def _start_typst_export(self):
+        if not self.input_file:
+            self._show_centered_message(
+                "Missing File",
+                "Please select an input markdown file first.",
+                QMessageBox.Icon.Warning,
+            )
+            return
+
+        default_typ = str(Path(self.input_file).with_suffix(".typ"))
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export Typst Source", default_typ, "Typst Files (*.typ)"
+        )
+        if path:
+            self._start_compilation(job_type="typst", custom_output=path)
 
     def _on_convert_clicked(self):
         if self.process.state() == QProcess.ProcessState.Running:
             self.user_canceled = True
             self.process.kill()
         else:
-            self._start_compilation(is_preview=False)
+            self._start_compilation(job_type="pdf")
 
     def _clear_pdf_buffers(self):
         self.pdf_document.close()
@@ -321,13 +502,26 @@ class MainWindow(QMainWindow):
             del self.active_pdf_buffer
         if hasattr(self, "active_pdf_data"):
             del self.active_pdf_data
+        self._update_page_indicator()
 
     def _cleanup_temp_files(self):
         if self.current_tmp_dir and os.path.exists(self.current_tmp_dir):
             shutil.rmtree(self.current_tmp_dir, ignore_errors=True)
             self.current_tmp_dir = None
 
-    def _start_compilation(self, is_preview: bool):
+    def _set_controls_enabled(self, enabled: bool):
+        self.btn_in.setEnabled(enabled)
+        self.btn_out.setEnabled(enabled)
+        self.chk_toc.setEnabled(enabled)
+        self.chk_auto_preview.setEnabled(enabled)
+        self.cmb_mode.setEnabled(enabled)
+        self.cmb_align.setEnabled(enabled)
+        self.btn_customize.setEnabled(enabled)
+        self.btn_default_settings.setEnabled(enabled)
+        self.btn_preview.setEnabled(enabled)
+        self.btn_export_typ.setEnabled(enabled and bool(self.input_file))
+
+    def _start_compilation(self, job_type: str, custom_output: str | None = None):
         try:
             if not self.input_file:
                 self._show_centered_message(
@@ -337,7 +531,7 @@ class MainWindow(QMainWindow):
                 )
                 return
 
-            if not is_preview and not self.output_file:
+            if job_type == "pdf" and not self.output_file:
                 self._show_centered_message(
                     "Missing Destination",
                     "Please specify where to save the final PDF.",
@@ -345,39 +539,36 @@ class MainWindow(QMainWindow):
                 )
                 return
 
+            self.auto_preview_timer.stop()
             self.console.clear()
-            self._clear_pdf_buffers()
+            if job_type != "typst":
+                self._clear_pdf_buffers()
 
-            options = {
-                "toc": self.chk_toc.isChecked(),
-                "obsidian_mode": self.cmb_mode.currentText() == "Obsidian MD",
-                "mainfont": self.selected_font,
-                "fontsize": f"{self.selected_fontsize}pt",
-                "alignment": self.cmb_align.currentText(),
-            }
-
-            target_output = self.preview_temp_pdf_path if is_preview else self.output_file
+            if job_type == "preview":
+                target_output = self.preview_temp_pdf_path
+                out_fmt = "pdf"
+            elif job_type == "typst":
+                target_output = custom_output or str(Path(self.input_file).with_suffix(".typ"))
+                out_fmt = "typst"
+            else:
+                target_output = self.output_file
+                out_fmt = "pdf"
 
             success, res, tmp_dir = self.compiler.prepare(
-                self.input_file, target_output, options
+                self.input_file,
+                target_output,
+                self._collect_compile_options(),
+                output_format=out_fmt,
             )
             if not success:
                 self.console.append(str(res))
                 return
 
             self.current_tmp_dir = tmp_dir
-            self.is_preview_active = is_preview
+            self.active_job_type = job_type
             self.user_canceled = False
 
-            self.btn_in.setEnabled(False)
-            self.btn_out.setEnabled(False)
-            self.chk_toc.setEnabled(False)
-            self.cmb_mode.setEnabled(False)
-            self.cmb_align.setEnabled(False)
-            self.btn_customize.setEnabled(False)
-            self.btn_default_settings.setEnabled(False)
-            self.btn_preview.setEnabled(False)
-
+            self._set_controls_enabled(False)
             self.btn_convert.setText("CANCEL")
             self.btn_convert.setStyleSheet(
                 "font-weight: bold; background-color: #dc3545; color: white;"
@@ -405,18 +596,12 @@ class MainWindow(QMainWindow):
         self.console.append(data.decode("utf-8", errors="replace"))
 
     def _restore_ui(self):
-        self.btn_in.setEnabled(True)
-        self.btn_out.setEnabled(True)
-        self.chk_toc.setEnabled(True)
-        self.cmb_mode.setEnabled(True)
-        self.cmb_align.setEnabled(True)
-        self.btn_customize.setEnabled(True)
-        self.btn_default_settings.setEnabled(True)
-        self.btn_preview.setEnabled(True)
+        self._set_controls_enabled(True)
         self.btn_convert.setText("COMPILE TO PDF")
         self.btn_convert.setStyleSheet(
             "font-weight: bold; background-color: #0d6efd; color: white;"
         )
+        self._update_action_states()
 
     def _on_process_error(self, error: QProcess.ProcessError):
         if error == QProcess.ProcessError.FailedToStart:
@@ -429,7 +614,7 @@ class MainWindow(QMainWindow):
             )
             self.console.append(f"\n[CRITICAL ERROR]: {err_msg.replace(chr(10), ' ')}")
 
-            if not self.is_preview_active:
+            if self.active_job_type != "preview":
                 self._show_centered_message(
                     "Dependency Error", err_msg, QMessageBox.Icon.Critical
                 )
@@ -457,37 +642,45 @@ class MainWindow(QMainWindow):
 
     def _on_process_finished(self, exit_code: int, exit_status: QProcess.ExitStatus):
         self._cleanup_temp_files()
+        job = self.active_job_type
 
         if exit_status == QProcess.ExitStatus.NormalExit and exit_code == 0:
-            self.console.append("\n>>> COMPILATION SUCCESSFUL <<<")
-            try:
-                active_pdf = (
-                    self.preview_temp_pdf_path if self.is_preview_active else self.output_file
-                )
-                self._clear_pdf_buffers()
-
-                with open(active_pdf, "rb") as f:
-                    pdf_bytes_data = f.read()
-
-                self.active_pdf_data = QByteArray(pdf_bytes_data)
-                self.active_pdf_buffer = QBuffer(self.active_pdf_data)
-                self.active_pdf_buffer.open(QIODevice.OpenModeFlag.ReadOnly)
-
-                self.pdf_document.load(self.active_pdf_buffer)
-                self.pdf_view.setPageMode(QPdfView.PageMode.MultiPage)
-                self._fit_to_width()
-            except Exception as e:
-                self.console.append(f"\nFailed to load preview: {e}")
-
-            if not self.is_preview_active:
+            if job == "typst":
+                self.console.append("\n>>> TYPST EXPORT SUCCESSFUL <<<")
                 self._show_centered_message(
                     "Success",
-                    "PDF exported and saved successfully.",
+                    "Typst source file exported successfully.",
                     QMessageBox.Icon.Information,
                 )
+            else:
+                self.console.append("\n>>> COMPILATION SUCCESSFUL <<<")
+                try:
+                    active_pdf = (
+                        self.preview_temp_pdf_path if job == "preview" else self.output_file
+                    )
+                    self._clear_pdf_buffers()
+
+                    pdf_bytes_data = Path(active_pdf).read_bytes()
+                    self.active_pdf_data = QByteArray(pdf_bytes_data)
+                    self.active_pdf_buffer = QBuffer(self.active_pdf_data)
+                    self.active_pdf_buffer.open(QIODevice.OpenModeFlag.ReadOnly)
+
+                    self.pdf_document.load(self.active_pdf_buffer)
+                    self.pdf_view.setPageMode(QPdfView.PageMode.MultiPage)
+                    self._fit_to_width()
+                    self._update_page_indicator()
+                except Exception as e:
+                    self.console.append(f"\nFailed to load preview: {e}")
+
+                if job == "pdf":
+                    self._show_centered_message(
+                        "Success",
+                        "PDF exported and saved successfully.",
+                        QMessageBox.Icon.Information,
+                    )
         else:
             self.console.append("\n>>> COMPILATION FAILED OR CANCELED <<<")
-            if not self.is_preview_active:
+            if job != "preview":
                 if self.user_canceled:
                     self._show_centered_message(
                         "Canceled",
@@ -503,15 +696,46 @@ class MainWindow(QMainWindow):
 
         self._restore_ui()
 
+    def _update_page_indicator(self, *args):
+        page_count = self.pdf_document.pageCount()
+        if page_count <= 0:
+            self.lbl_page.setText("Page 0 / 0")
+            self.btn_prev_page.setEnabled(False)
+            self.btn_next_page.setEnabled(False)
+            return
+
+        current = self.pdf_view.pageNavigator().currentPage()
+        self.lbl_page.setText(f"Page {current + 1} / {page_count}")
+        self.btn_prev_page.setEnabled(current > 0)
+        self.btn_next_page.setEnabled(current < page_count - 1)
+
+    def _prev_page(self):
+        nav = self.pdf_view.pageNavigator()
+        target = max(0, nav.currentPage() - 1)
+        nav.jump(target, QPointF(0, 0))
+
+    def _next_page(self):
+        page_count = self.pdf_document.pageCount()
+        nav = self.pdf_view.pageNavigator()
+        target = min(max(0, page_count - 1), nav.currentPage() + 1)
+        nav.jump(target, QPointF(0, 0))
+
+    def _adjust_zoom(self, delta: float):
+        if self.pdf_document.pageCount() <= 0:
+            return
+        new_zoom = max(0.5, min(3.0, self.pdf_view.zoomFactor() + delta))
+        self.pdf_view.setZoomMode(QPdfView.ZoomMode.Custom)
+        self.pdf_view.setZoomFactor(new_zoom)
+
     def _on_zoom_state_changed(self, *args):
         mode = self.pdf_view.zoomMode()
         if mode == QPdfView.ZoomMode.FitToWidth:
-            self.lbl_zoom.setText("Zoom: Fit to Width (Ctrl + Mouse Wheel to Zoom)")
+            self.lbl_zoom.setText("Fit Width")
         elif mode == QPdfView.ZoomMode.FitInView:
-            self.lbl_zoom.setText("Zoom: Fit in View (Ctrl + Mouse Wheel to Zoom)")
+            self.lbl_zoom.setText("Fit View")
         else:
             factor = self.pdf_view.zoomFactor()
-            self.lbl_zoom.setText(f"Zoom: {int(factor * 100)}% (Ctrl + Mouse Wheel to Zoom)")
+            self.lbl_zoom.setText(f"{int(factor * 100)}%")
 
     def _fit_to_width(self):
         self.pdf_view.setZoomMode(QPdfView.ZoomMode.FitToWidth)
@@ -536,6 +760,7 @@ class MainWindow(QMainWindow):
                     return
 
     def closeEvent(self, event):
+        self.auto_preview_timer.stop()
         if hasattr(self, "process") and self.process.state() == QProcess.ProcessState.Running:
             self.user_canceled = True
             self.process.kill()

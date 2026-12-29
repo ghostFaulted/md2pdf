@@ -41,7 +41,11 @@ class MarkdownCompiler:
         self.template_path = self.base_dir / "templates" / "academic.typst"
 
     def prepare(
-        self, input_path: str, output_path: str, options: Dict[str, Any]
+        self,
+        input_path: str,
+        output_path: str,
+        options: Dict[str, Any],
+        output_format: str = "pdf",
     ) -> Tuple[bool, List[str] | str, Optional[str]]:
         input_file = Path(input_path)
         if not input_file.exists():
@@ -55,13 +59,14 @@ class MarkdownCompiler:
         vault_root: Optional[Path] = None
 
         try:
-            with open(input_file, "r", encoding="utf-8", errors="replace") as f:
-                raw_text = f.read()
+            raw_text = input_file.read_text(encoding="utf-8", errors="replace")
 
             if obsidian_mode:
                 preprocessor = ObsidianPreprocessor(work_dir)
                 vault_root = preprocessor.vault_root
-                processed_text = preprocessor.process(raw_text)
+                processed_text = preprocessor.process(
+                    raw_text, _current_file=input_file
+                )
                 input_format = "markdown+hard_line_breaks"
             else:
                 processed_text = raw_text
@@ -74,8 +79,7 @@ class MarkdownCompiler:
         tmp_md_path = Path(tmp_dir) / "input.md"
 
         try:
-            with open(tmp_md_path, "w", encoding="utf-8") as tmp_file:
-                tmp_file.write(processed_text)
+            tmp_md_path.write_text(processed_text, encoding="utf-8")
 
             lang = detect_language(raw_text)
 
@@ -84,17 +88,23 @@ class MarkdownCompiler:
                 resource_paths.append(str(vault_root))
             resource_arg = os.pathsep.join(resource_paths)
 
+            highlight_style = options.get("highlight_style", "tango")
+
             cmd = [
                 "pandoc",
                 "-f", input_format,
                 str(tmp_md_path),
                 "-o", str(Path(output_path).resolve()),
-                "--pdf-engine=typst",
                 f"--template={self.template_path}",
                 f"--resource-path={resource_arg}",
-                "--syntax-highlighting=tango",
+                f"--syntax-highlighting={highlight_style}",
                 "-V", f"lang={lang}",
             ]
+
+            if output_format == "typst":
+                cmd.extend(["-t", "typst", "--standalone"])
+            else:
+                cmd.append("--pdf-engine=typst")
 
             align_map = {
                 "Justified": "justified",
@@ -109,10 +119,26 @@ class MarkdownCompiler:
 
             if options.get("toc", False):
                 cmd.append("--toc")
+                cmd.extend(["--toc-depth", str(options.get("toc_depth", 3))])
+
             if options.get("mainfont"):
                 cmd.extend(["-V", f"mainfont={options['mainfont']}"])
+            if options.get("codefont"):
+                cmd.extend(["-V", f"codefont={options['codefont']}"])
             if options.get("fontsize"):
                 cmd.extend(["-V", f"fontsize={options['fontsize']}"])
+            if options.get("papersize"):
+                cmd.extend(["-V", f"papersize={options['papersize']}"])
+            if options.get("margin_x"):
+                cmd.extend(["-V", f"margin-x={options['margin_x']}cm"])
+            if options.get("margin_y"):
+                cmd.extend(["-V", f"margin-y={options['margin_y']}cm"])
+            if options.get("linestretch"):
+                cmd.extend(["-V", f"linestretch={options['linestretch']}"])
+            if not options.get("page_numbers", True):
+                cmd.extend(["-V", "no-page-numbers=true"])
+            if options.get("section_numbering", False):
+                cmd.extend(["-V", "section-numbering=1.1."])
 
             return True, cmd, tmp_dir
         except Exception as e:
