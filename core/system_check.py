@@ -1,44 +1,64 @@
 import os
+import platform
 import shutil
 import subprocess
 from typing import Dict, Tuple
 
+
+def _get_install_hint(tool: str) -> str:
+    system = platform.system()
+    if system == "Windows":
+        hints = {
+            "pandoc": "winget install --id JohnMacFarlane.Pandoc -e",
+            "typst": "winget install --id Typst.Typst -e",
+        }
+    elif system == "Linux":
+        hints = {
+            "pandoc": "sudo dnf install pandoc  (or your distro package manager)",
+            "typst": "sudo dnf copr enable claaj/typst && sudo dnf install typst  (or GitHub release binary in ~/.local/bin)",
+        }
+    elif system == "Darwin":
+        hints = {
+            "pandoc": "brew install pandoc",
+            "typst": "brew install typst",
+        }
+    else:
+        hints = {
+            "pandoc": "https://pandoc.org/installing.html",
+            "typst": "https://github.com/typst/typst/releases",
+        }
+    return hints.get(tool, "")
+
+
 def check_dependencies() -> Tuple[bool, Dict[str, bool], str]:
     dependencies = {
-        "pandoc": False,
-        "xelatex": False
+        "pandoc": shutil.which("pandoc") is not None,
+        "typst": shutil.which("typst") is not None,
     }
-    
-    for tool in dependencies.keys():
-        if shutil.which(tool) is not None:
-            dependencies[tool] = True
 
     missing_tools = [tool for tool, installed in dependencies.items() if not installed]
-    
-    error_msg = ""
+
     if missing_tools:
-        error_msg = f"Missing required system tools: {', '.join(missing_tools)}.\n"
-        if "pandoc" in missing_tools:
-            error_msg += "- Pandoc is missing. Install via: winget install JohnMacFarlane.Pandoc\n"
-        if "xelatex" in missing_tools:
-            error_msg += "- XeLaTeX is missing. Install MiKTeX via: winget install MiKTeX.MiKTeX\n"
-            
-    is_ready = len(missing_tools) == 0
-    
-    if is_ready:
+        lines = [f"Missing required system tools: {', '.join(missing_tools)}."]
+        for tool in missing_tools:
+            lines.append(f"- {tool}: install via `{_get_install_hint(tool)}`")
+        return False, dependencies, "\n".join(lines)
+
+    creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    for tool in dependencies:
         try:
-            creationflags = 0
-            if os.name == 'nt':
-                creationflags = subprocess.CREATE_NO_WINDOW
-
             subprocess.run(
-                ["pandoc", "--version"], 
-                capture_output=True, 
-                text=True, 
+                [tool, "--version"],
+                capture_output=True,
+                text=True,
                 check=True,
-                creationflags=creationflags
+                creationflags=creationflags,
             )
-        except subprocess.SubprocessError:
-            return False, dependencies, "Pandoc executable found, but failed to execute. Check system permissions."
+        except (subprocess.SubprocessError, OSError):
+            return (
+                False,
+                dependencies,
+                f"'{tool}' executable was found in PATH, but failed to execute. Check permissions.",
+            )
 
-    return is_ready, dependencies, error_msg
+    return True, dependencies, ""
